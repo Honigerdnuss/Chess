@@ -1,30 +1,35 @@
 import chess
 import random
+from viewer import SvgBoardViewer
+
 
 board = chess.Board()
+viewer = SvgBoardViewer()
+viewer.update(board)
 
 board.legal_moves
 
 while not board.is_game_over(claim_draw=True):
     
-    s = input("Move (SAN): ").strip()
+    uci = viewer.wait_move()
 
     try:
-        move = board.parse_san(s)
+        human_move = board.parse_uci(uci)
     except ValueError:
-        print("Unvalid SAN-Notation.")
-    else:
-        board.push(move)
-        print("OK:", s)
+        print("Not valid:", uci)
+        continue
 
-    print("\n\n")
-    print(board)
-    print("\n\n")
+    if human_move not in board.legal_moves:
+        print("Not legal:", uci)
+        continue
+
+    board.push(human_move)
+    viewer.update(board)
 
 
 
     board.push(random.choice(list(board.legal_moves)))
-    print(board)
+    viewer.update(board)
 
 outcome = board.outcome(claim_draw=True)
 if outcome is not None:
