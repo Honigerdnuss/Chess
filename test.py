@@ -1,32 +1,28 @@
 import chess
 import random
 from viewer import SvgBoardViewer
+import time
 
 
 board = chess.Board()
 viewer = SvgBoardViewer()
 viewer.update(board)
 
-board.legal_moves
-
 while not board.is_game_over(claim_draw=True):
-    
+
     uci = viewer.wait_move()
 
-    try:
-        human_move = board.parse_uci(uci)
-    except ValueError:
-        print("Not valid:", uci)
-        continue
+    # if not viewer.is_legal_uci(board, uci):
+    #     print("Not legal move: ", uci)
+    #     continue
 
-    if human_move not in board.legal_moves:
-        print("Not legal:", uci)
-        continue
+    human_move = board.parse_uci(uci)
 
     board.push(human_move)
     viewer.update(board)
 
-
+    if board.is_game_over(claim_draw=True):
+        break
 
     board.push(random.choice(list(board.legal_moves)))
     viewer.update(board)
@@ -39,4 +35,7 @@ if outcome is not None:
         print("White wins")
     else:
         print("Black wins")
-        
+
+
+time.sleep(0.3)
+viewer.close()

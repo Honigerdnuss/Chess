@@ -1,12 +1,17 @@
 # viewer.py
-# UCI-Viewer mit Legal-Move-Highlighting + Last-Move-Anzeige (minimal-invasiv):
-# - Board bleibt im Hauptprogramm
-# - Viewer rendert SVG und berechnet legale Züge aus der zuletzt gesehenen FEN (update(board))
-# - Viewer sendet nur UCI-Strings (legal) via Queue
-# - Flip betrifft nur die Darstellung
-# - Auswahl löschen: gleiche Startfeld nochmal anklicken, Esc, oder Rechtsklick
-# - Zeigt letzten gemachten Zug (board.peek()) im SVG + als Text
-# - Keine Server-Logs
+# UCI-Viewer with legal-move highlighting + last-move display + game result at game end
+# - Result is shown as text: "White wins", "Black wins", "Draw"
+# - Board stays in the main program
+# - Viewer renders SVG and computes legal moves from the last seen FEN (update(board))
+# - Viewer sends only UCI strings (legal) via Queue
+# - Flip affects display only
+# - Clear selection: click same from-square again, Esc, or right-click
+# - Shows last move (board.peek()) in SVG + as text
+# - No server logs
+# - API: update(board), wait_move() (no timeout), is_legal_uci(board, uci), close()
+# - Fix: SVG preload + swap after onload (prevents white flash)
+# - Gate: moves are ONLY accepted while wait_move() is active
+# - When game is over: input is blocked + result text is shown
 
 import json
 import queue
@@ -16,7 +21,6 @@ import webbrowser
 from functools import partial
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
-from typing import Optional
 from urllib.parse import urlparse, parse_qs
 
 import chess
@@ -37,9 +41,13 @@ class SvgBoardViewer:
 
         self._lock = threading.Lock()
         self._flipped = False
+        self._accepting = False  # Gate: True only during wait_move()
+
         b0 = chess.Board()
         self._last_fen = b0.fen()
-        self._last_move_uci = ""  # derived from board.peek() in update()
+        self._last_move_uci = ""
+        self._game_over = False
+        self._result_text = ""  # "White wins" / "Black wins" / "Draw"
 
         self._html_path.write_text(self._make_html(refresh_ms), encoding="utf-8")
 
@@ -54,30 +62,58 @@ class SvgBoardViewer:
         if open_browser:
             webbrowser.open(f"http://127.0.0.1:{self._port}/index.html")
 
-    # --- API fürs Hauptprogramm ---
+    # --- API for main program ---
 
     def update(self, board: chess.Board) -> None:
+        over = board.is_game_over(claim_draw=True)
+        result_text = ""
+        if over:
+            res = board.result(claim_draw=True)
+            if res == "1-0":
+                result_text = "White wins"
+            elif res == "0-1":
+                result_text = "Black wins"
+            elif res == "1/2-1/2":
+                result_text = "Draw"
+            else:
+                result_text = "Game over"
+
         with self._lock:
             self._last_fen = board.fen()
             self._last_move_uci = board.peek().uci() if board.move_stack else ""
+            self._game_over = over
+            self._result_text = result_text
+            if over:
+                self._accepting = False  # block input
+
         self._write_svg_from_fen()
 
-    def poll_move(self) -> Optional[str]:
-        try:
-            return self._moves.get_nowait()
-        except queue.Empty:
-            return None
+    def wait_move(self) -> str:
+        """Blocks until a (legal) UCI move comes from the browser.
+        Moves are only accepted during this time (and not when game is over).
+        """
+        with self._lock:
+            if self._game_over:
+                raise RuntimeError("game is over")
+            self._accepting = True
 
-    def wait_move(self, timeout=None) -> Optional[str]:
+        uci = self._moves.get()
+
+        with self._lock:
+            self._accepting = False
+        return uci
+
+    def is_legal_uci(self, board: chess.Board, uci: str) -> bool:
         try:
-            return self._moves.get(timeout=timeout)
-        except queue.Empty:
-            return None
+            move = board.parse_uci(uci)
+        except ValueError:
+            return False
+        return move in board.legal_moves
 
     def close(self) -> None:
         self._server.shutdown()
 
-    # --- intern ---
+    # --- internal ---
 
     def _board_from_last(self) -> chess.Board:
         with self._lock:
@@ -145,6 +181,9 @@ class SvgBoardViewer:
                             "ok": True,
                             "flipped": viewer._flipped,
                             "last_move_uci": viewer._last_move_uci,
+                            "accepting": viewer._accepting,
+                            "game_over": viewer._game_over,
+                            "result_text": viewer._result_text,
                         }
                     viewer._send_json(self, 200, payload)
                     return
@@ -155,6 +194,14 @@ class SvgBoardViewer:
 
     def _handle_move(self, handler: SimpleHTTPRequestHandler) -> None:
         try:
+            with self._lock:
+                accepting = self._accepting
+                game_over = self._game_over
+            if game_over:
+                raise ValueError("game is over")
+            if not accepting:
+                raise ValueError("not accepting moves")
+
             length = int(handler.headers.get("Content-Length", "0"))
             raw = handler.rfile.read(length).decode("utf-8")
             data = json.loads(raw) if raw else {}
@@ -162,7 +209,7 @@ class SvgBoardViewer:
             if not uci:
                 raise ValueError("empty move")
 
-            # Legalität gegen letzte Stellung prüfen
+            # Check legality against last known position
             b = self._board_from_last()
             try:
                 mv = b.parse_uci(uci)
@@ -171,6 +218,10 @@ class SvgBoardViewer:
 
             if mv not in b.legal_moves:
                 raise ValueError("illegal move")
+
+            # Exactly ONE move per wait_move(): close gate immediately
+            with self._lock:
+                self._accepting = False
 
             self._moves.put(uci)
             self._send_json(handler, 200, {"ok": True})
@@ -224,13 +275,12 @@ class SvgBoardViewer:
       }}
       .cell {{
         cursor: pointer;
-        position: relative; /* for ::after marker */
+        position: relative;
       }}
       .sel {{
         outline: 4px solid rgba(0,0,0,0.70);
         outline-offset: -4px;
       }}
-      /* clearer legal destination markers */
       .legal {{
         box-shadow: inset 0 0 0 4px rgba(0,0,0,0.60);
         background: rgba(0,0,0,0.16);
@@ -263,7 +313,11 @@ class SvgBoardViewer:
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        max-width: 70%;
+        max-width: 80%;
+      }}
+      #result {{
+        font-weight: 700;
+        margin-left: 10px;
       }}
     </style>
   </head>
@@ -274,8 +328,9 @@ class SvgBoardViewer:
     </div>
     <div id="bar">
       <div id="left">
-        <span id="status">Click a piece (from), then a destination (to). (Esc/right click clears)</span>
+        <span id="status">Waiting for program…</span>
         <code id="lastmove" style="margin-left:10px;"></code>
+        <span id="result"></span>
       </div>
       <button id="flip">Flip</button>
     </div>
@@ -285,12 +340,25 @@ class SvgBoardViewer:
       const grid = document.getElementById('grid');
       const status = document.getElementById('status');
       const lastmoveEl = document.getElementById('lastmove');
+      const resultEl = document.getElementById('result');
       const flipBtn = document.getElementById('flip');
 
       let flipped = false;
+      let accepting = false;
+      let prevAccepting = false;
+      let gameOver = false;
 
+      const READY_TEXT = "Your move: click a start square, then a target square. (Esc/right-click clears selection)";
+      const WAIT_TEXT  = "Waiting for program…";
+
+      function setStatus(msg) {{ status.textContent = msg; }}
+
+      // preload SVG, then swap after onload (prevents white flash)
       function reloadImg() {{
-        img.src = 'position.svg?t=' + Date.now();
+        const url = 'position.svg?t=' + Date.now();
+        const pre = new Image();
+        pre.onload = () => {{ img.src = url; }};
+        pre.src = url;
       }}
 
       async function getJson(path) {{
@@ -307,41 +375,19 @@ class SvgBoardViewer:
         return await res.json();
       }}
 
-      async function refreshState() {{
-        try {{
-          const st = await getJson('/state');
-          if (st && st.ok) {{
-            flipped = !!st.flipped;
-            lastmoveEl.textContent = st.last_move_uci ? ("last: " + st.last_move_uci) : "";
-          }}
-        }} catch (_) {{}}
-      }}
-
-      reloadImg();
-      refreshState();
-      setInterval(() => {{ reloadImg(); refreshState(); }}, {refresh_ms});
-
-      const files = ['a','b','c','d','e','f','g','h'];
-
-      let fromSq = null;
-      let fromEl = null;
-
-      let legalUci = new Set();   // full UCI strings
-      let legalTo = new Set();    // to-squares for highlight
-
-      function setStatus(msg) {{ status.textContent = msg; }}
-
-      function squareForCell(row, col) {{
-        // row: 0..7 top->bottom, col: 0..7 left->right
-        if (!flipped) {{
-          return files[col] + String(8 - row);
-        }} else {{
-          return files[7 - col] + String(1 + row);
-        }}
-      }}
-
       function clearHighlights() {{
         for (const el of grid.children) el.classList.remove('legal');
+      }}
+
+      const files = ['a','b','c','d','e','f','g','h'];
+      let fromSq = null;
+      let fromEl = null;
+      let legalUci = new Set();
+      let legalTo = new Set();
+
+      function squareForCell(row, col) {{
+        if (!flipped) return files[col] + String(8 - row);
+        return files[7 - col] + String(1 + row);
       }}
 
       function applyHighlights() {{
@@ -365,10 +411,52 @@ class SvgBoardViewer:
         clearHighlights();
       }}
 
+      function setResultText(txt) {{
+        resultEl.textContent = txt ? ("— " + txt) : "";
+      }}
+
+      async function refreshState() {{
+        try {{
+          const st = await getJson('/state');
+          if (!(st && st.ok)) return;
+
+          flipped = !!st.flipped;
+          accepting = !!st.accepting;
+          gameOver = !!st.game_over;
+
+          lastmoveEl.textContent = st.last_move_uci ? ("last: " + st.last_move_uci) : "";
+          setResultText(st.result_text || "");
+
+          if (gameOver) {{
+            clearSel();
+            setStatus("Game over.");
+            prevAccepting = accepting;
+            return;
+          }}
+
+          if (accepting && !prevAccepting) {{
+            clearSel();
+            setStatus(READY_TEXT);
+          }} else if (!accepting && prevAccepting) {{
+            clearSel();
+            setStatus(WAIT_TEXT);
+          }} else {{
+            if (accepting && status.textContent === WAIT_TEXT) setStatus(READY_TEXT);
+          }}
+
+          prevAccepting = accepting;
+        }} catch (_) {{}}
+      }}
+
+      reloadImg();
+      refreshState();
+      setInterval(() => {{ reloadImg(); refreshState(); }}, {refresh_ms});
+
       document.addEventListener('keydown', (e) => {{
         if (e.key === 'Escape') {{
           clearSel();
-          setStatus("Selection cleared.");
+          if (gameOver) setStatus("Game over.");
+          else setStatus(accepting ? READY_TEXT : WAIT_TEXT);
         }}
       }});
 
@@ -379,7 +467,7 @@ class SvgBoardViewer:
 
         legalTo = new Set();
         for (const u of arr) {{
-          if (u.length >= 4) legalTo.add(u.slice(2,4)); // to-square
+          if (u.length >= 4) legalTo.add(u.slice(2,4));
         }}
         applyHighlights();
         return arr;
@@ -397,7 +485,7 @@ class SvgBoardViewer:
       }}
 
       function choosePromotion(opts) {{
-        const msg = "Promote to: " + opts.join(", ") + " (cancel = no move)";
+        const msg = "Promote to: " + opts.join(", ") + " (Cancel = no move)";
         const p = prompt(msg, opts.includes('q') ? 'q' : opts[0]);
         if (p === null) return null;
         const c = p.trim().toLowerCase();
@@ -411,24 +499,32 @@ class SvgBoardViewer:
           setStatus("Sent: " + uci);
           return true;
         }} else {{
-          setStatus("Illegal: " + (data.error || "move"));
+          setStatus("Blocked: " + (data.error || "move"));
           return false;
         }}
       }}
 
-      // Grid bauen
+      // Build grid
       for (let row = 0; row < 8; row++) {{
         for (let col = 0; col < 8; col++) {{
           const el = document.createElement('div');
           el.className = 'cell';
 
           el.addEventListener('click', async () => {{
+            if (gameOver) {{
+              setStatus("Game over.");
+              return;
+            }}
+            if (!accepting) {{
+              setStatus(WAIT_TEXT);
+              return;
+            }}
+
             const sq = squareForCell(row, col);
 
-            // Startfeld nochmal anklicken => reset
             if (fromSq && sq === fromSq) {{
               clearSel();
-              setStatus("Selection cleared.");
+              setStatus(READY_TEXT);
               return;
             }}
 
@@ -439,9 +535,9 @@ class SvgBoardViewer:
 
               const moves = await fetchLegalFrom(fromSq);
               if (moves.length === 0) {{
-                setStatus("No legal moves from " + fromSq + " (wrong piece or not your turn).");
+                setStatus("No legal moves from " + fromSq + ".");
               }} else {{
-                setStatus("From: " + fromSq + " → choose destination.");
+                setStatus("From " + fromSq + " → choose a target square.");
               }}
               return;
             }}
@@ -473,14 +569,15 @@ class SvgBoardViewer:
             const ok = await sendMove(uci);
             if (ok) {{
               clearSel();
-              refreshState(); // zeigt "Sent" nicht an, aber aktualisiert lastmove nach update(board)
+              refreshState();
             }}
           }});
 
           el.addEventListener('contextmenu', (e) => {{
             e.preventDefault();
             clearSel();
-            setStatus("Selection cleared.");
+            if (gameOver) setStatus("Game over.");
+            else setStatus(accepting ? READY_TEXT : WAIT_TEXT);
           }});
 
           grid.appendChild(el);
@@ -492,7 +589,8 @@ class SvgBoardViewer:
         if (data.ok) {{
           flipped = !!data.flipped;
           clearSel();
-          setStatus(flipped ? "Flipped." : "Normal.");
+          if (gameOver) setStatus("Game over.");
+          else setStatus(accepting ? READY_TEXT : WAIT_TEXT);
           reloadImg();
           refreshState();
         }}
