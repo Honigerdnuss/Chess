@@ -32,6 +32,12 @@ class DualHeadNet(nn.Module):
         self.value_fc1 = nn.Linear(hidden, hidden)
         self.value_fc2 = nn.Linear(hidden, 1)
 
+        # --- supervised component policy heads ---
+        # Used by pretrain_supervised.py (predict from/to/promo independently)
+        self.policy_from_fc = nn.Linear(hidden, 64)
+        self.policy_to_fc = nn.Linear(hidden, 64)
+        self.policy_promo_fc = nn.Linear(hidden, NUM_PROMO)
+
         # --- move embeddings (policy head) ---
         self.from_emb = nn.Embedding(64, move_emb)
         self.to_emb   = nn.Embedding(64, move_emb)
@@ -57,6 +63,18 @@ class DualHeadNet(nn.Module):
         v = F.relu(self.value_fc1(state_emb))
         v = torch.tanh(self.value_fc2(v)).squeeze(-1)  # (B,)
         return v
+
+    def policy_component_logits(self, state_emb: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """
+        Returns independent component logits for supervised pretraining:
+          - from logits:  (B, 64)
+          - to logits:    (B, 64)
+          - promo logits: (B, NUM_PROMO)
+        """
+        logits_from = self.policy_from_fc(state_emb)
+        logits_to = self.policy_to_fc(state_emb)
+        logits_promo = self.policy_promo_fc(state_emb)
+        return logits_from, logits_to, logits_promo
 
     def policy_logits(self, state_emb: torch.Tensor, from_sq, to_sq, promo) -> torch.Tensor:
         """

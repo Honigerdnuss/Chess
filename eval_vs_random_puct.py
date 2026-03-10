@@ -29,7 +29,12 @@ torch.manual_seed(SEED)
 def load_net(device: str):
     in_channels = int(board_to_tensor(chess.Board()).shape[0])
     net = DualHeadNet(in_channels=in_channels, hidden=128, move_emb=64).to(device)
-    net.load_state_dict(torch.load(CHECKPOINT_PATH, map_location=device))
+    state = torch.load(CHECKPOINT_PATH, map_location=device)
+    missing, unexpected = net.load_state_dict(state, strict=False)
+    if missing:
+        print(f"[load] missing keys (initialized from defaults): {missing}")
+    if unexpected:
+        print(f"[load] unexpected keys (ignored): {unexpected}")
     net.eval()
     return net
 

@@ -154,7 +154,7 @@ def passes_filters(headers: chess.pgn.Headers, cfg: FilterConfig) -> bool:
 # Writer: NPZ shards
 # -----------------------------
 class NPZShardWriter:
-    def __init__(self, out_dir: str, shard_size_positions: int = 200_000):
+    def __init__(self, out_dir: str, shard_size_positions: int = 2_000):
         self.out_dir = out_dir
         os.makedirs(out_dir, exist_ok=True)
         self.shard_size_positions = shard_size_positions
@@ -215,7 +215,7 @@ def build_npz_dataset(
     pgn_path: str,
     out_dir: str,
     cfg: FilterConfig,
-    shard_size_positions: int = 200_000,
+    shard_size_positions: int = 2_000,
     sample_every_n_plies: int = 1,
     max_positions_per_game: Optional[int] = None,
     progress_every_games: int = 5000,
@@ -327,8 +327,8 @@ if __name__ == "__main__":
         pgn_path=PGN_PATH,
         out_dir=OUT_DIR,
         cfg=cfg,
-        shard_size_positions=200_000,
-        sample_every_n_plies=2,       # reduces dataset size a lot
-        max_positions_per_game=160,   # cap per game (set None for all)
+        shard_size_positions=2_000,
+        sample_every_n_plies=3,       # reduces dataset size further for low-RAM machines
+        max_positions_per_game=120,   # cap per game (set None for all)
         progress_every_games=5000,
     )

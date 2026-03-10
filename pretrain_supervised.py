@@ -12,6 +12,7 @@ from lichess_npz_dataset import LichessNPZDataset
 # IMPORT YOUR MODEL HERE
 # from your_model_file import ChessNet
 from dual_net import DualHeadNet
+from encode import board_to_tensor
 
 
 # ============================================================
@@ -21,20 +22,21 @@ from dual_net import DualHeadNet
 SHARD_DIR = "lichess_npz"
 CHECKPOINT_DIR = "checkpoints"
 
-EPOCHS = 5
-BATCH_SIZE = 256
+EPOCHS = 3
+BATCH_SIZE = 32
 LR = 2e-4
 WEIGHT_DECAY = 1e-4
 GRAD_CLIP = 1.0
 
 VAL_FRACTION = 0.02
-NUM_WORKERS = 2
+NUM_WORKERS = 0
 
 W_POLICY = 1.0
 W_VALUE = 0.5
 
 USE_AMP = True
 MASK_ILLEGAL_MOVES = True   # Only works if dataset includes FEN
+SAVE_EVERY_STEPS = 500      # Intra-epoch checkpoint cadence; set 0 to disable
 
 
 # ============================================================
@@ -129,7 +131,7 @@ def apply_masks(logits_from, logits_to, logits_promo, fens):
 # -------------------------- TRAIN ---------------------------
 # ============================================================
 
-def train_one_epoch(model, loader, optimizer, device, scaler):
+def train_one_epoch(model, loader, optimizer, device, scaler, epoch_idx, checkpoint_dir):
     model.train()
     ce = nn.CrossEntropyLoss()
 
@@ -141,7 +143,7 @@ def train_one_epoch(model, loader, optimizer, device, scaler):
     total_ap = 0
     n = 0
 
-    for batch in loader:
+    for step_idx, batch in enumerate(loader, start=1):
         X, y_from, y_to, y_promo, y_value, fen = unpack_batch(batch)
 
         X = X.to(device)
@@ -153,7 +155,8 @@ def train_one_epoch(model, loader, optimizer, device, scaler):
         optimizer.zero_grad(set_to_none=True)
 
         with torch.cuda.amp.autocast(enabled=(scaler is not None)):
-            logits_from, logits_to, logits_promo, v = model(X)
+            state_emb, v = model(X)
+            logits_from, logits_to, logits_promo = model.policy_component_logits(state_emb)
 
             if MASK_ILLEGAL_MOVES and fen is not None:
                 logits_from, logits_to, logits_promo = apply_masks(
@@ -189,6 +192,11 @@ def train_one_epoch(model, loader, optimizer, device, scaler):
         total_ap += accuracy(logits_promo, y_promo)
         n += 1
 
+        if SAVE_EVERY_STEPS > 0 and (step_idx % SAVE_EVERY_STEPS == 0):
+            step_ckpt = os.path.join(checkpoint_dir, f"pretrained_e{epoch_idx:02d}_s{step_idx:05d}.pt")
+            torch.save(model.state_dict(), step_ckpt)
+            print(f"  [ckpt] saved {step_ckpt}")
+
     return (
         total_loss / n,
         total_lp / n,
@@ -216,7 +224,8 @@ def evaluate(model, loader, device):
         y_promo = y_promo.to(device)
         y_value = y_value.to(device)
 
-        logits_from, logits_to, logits_promo, v = model(X)
+        state_emb, v = model(X)
+        logits_from, logits_to, logits_promo = model.policy_component_logits(state_emb)
 
         lp = (
             ce(logits_from, y_from)
@@ -264,7 +273,8 @@ def main():
         num_workers=NUM_WORKERS,
     )
 
-    model = DualHeadNet().to(device)
+    in_channels = int(board_to_tensor(chess.Board()).shape[0])
+    model = DualHeadNet(in_channels=in_channels, hidden=128, move_emb=64).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
 
     scaler = torch.cuda.amp.GradScaler(enabled=(USE_AMP and device == "cuda"))
@@ -274,7 +284,9 @@ def main():
     for epoch in range(1, EPOCHS + 1):
         t0 = time.time()
 
-        train_stats = train_one_epoch(model, train_loader, optimizer, device, scaler)
+        train_stats = train_one_epoch(
+            model, train_loader, optimizer, device, scaler, epoch, CHECKPOINT_DIR
+        )
         val_loss = evaluate(model, val_loader, device)
 
         print(
