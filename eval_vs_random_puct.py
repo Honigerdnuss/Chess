@@ -11,7 +11,7 @@ from mcts_puct import Node, run_mcts, policy_from_visits
 # =========================
 # CONFIG (edit here only)
 # =========================
-CHECKPOINT_PATH = "pretrained_e03_s45000.pt"  # <-- change this
+CHECKPOINT_PATH = "checkpoints/pretrained_best.pt"  # <-- change this
 GAMES = 10
 SIMS_PER_MOVE = 20
 C_PUCT = 1.5
