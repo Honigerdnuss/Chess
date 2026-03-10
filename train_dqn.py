@@ -13,14 +13,14 @@ from pgn_loader import load_games, extract_training_data_from_games
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-BUFFER_SIZE = 10000
+BUFFER_SIZE = 50000
 BATCH_SIZE = 64
 GAMMA = 0.99
 LR = 1e-4
 EPS_MAX = 1.0
 EPS_MIN = 0.05
-EPS_DECAY = 0.995
-NUM_EPISODES = 120
+EPS_DECAY = 0.999
+NUM_EPISODES = 1500
 TARGET_UPDATE = 10
 
 env = ChessEnv()
@@ -103,7 +103,8 @@ for _ in range(500):
 
 
 for episode in range(NUM_EPISODES):
-     
+    
+     env.episode = episode
      board = env.reset()
      state = board_to_tensor(board)
      done = False
@@ -119,13 +120,18 @@ for episode in range(NUM_EPISODES):
         next_state = board_to_tensor(next_board)
                     
         replay_buffer.push(state,action_index,reward,next_state,done, next_board.fen())
-        train_step()
+        # train_step()
         state = next_state
         board = next_board
         total_reward += reward
 
+     for _ in range(20):
+      train_step()
      epsilon = max(EPS_MIN, epsilon * EPS_DECAY)
      if episode % TARGET_UPDATE == 0:
         target_net.load_state_dict(policy_net.state_dict())
+        env.print_stats()
      print(f"episode number {episode} finished with total reward of {total_reward},epsilon is {epsilon:.2f} ")
+     #print("Replay buffer size:", len(replay_buffer))
 
+torch.save(policy_net.state_dict(),"trained_model.pt")
