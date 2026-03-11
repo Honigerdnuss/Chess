@@ -1,5 +1,7 @@
 import chess
 import torch
+import math
+import random
 from torch.utils.data import Dataset, DataLoader
 from tqdm import tqdm
 import bots
@@ -9,6 +11,20 @@ from pgn_dataset import PGNMoveDataset, board_to_tensor, move_to_index
 def legal_move_score(logits, move):
     return logits[move_to_index(move)].item()
 
+def sample_from_move_logits(move_logits, rng=None):
+    if not move_logits:
+        raise ValueError("No legal moves available.")
+
+    if rng is None:
+        rng = random
+
+    moves = list(move_logits.keys())
+    logits = [move_logits[move] for move in moves]
+
+    max_logit = max(logits)
+    weights = [math.exp(logit - max_logit) for logit in logits]
+
+    return rng.choices(moves, weights=weights, k=1)[0]
 
 class PolicyNet(torch.nn.Module):
     def __init__(self):
@@ -53,6 +69,49 @@ class ImitationBot(bots.Bot):
                 best_move = move
 
         return best_move
+    
+    def top_moves(self, board, n):
+        legal_moves = list(board.legal_moves)
+        if n is None or n >= len(legal_moves):
+            return legal_moves
+
+        x = board_to_tensor(board).unsqueeze(0).to(self.device)
+
+        with torch.no_grad():
+            logits = self.model(x)[0]
+
+        scored_moves = []
+        for move in legal_moves:
+            score = legal_move_score(logits, move)
+            scored_moves.append((score, move))
+
+        scored_moves.sort(key=lambda x: x[0], reverse=True)
+        return [move for _, move in scored_moves[:n]]
+    
+    def get_logits(self, board):
+        x = board_to_tensor(board).unsqueeze(0).to(self.device)
+
+        with torch.no_grad():
+            logits = self.model(x)[0]
+
+        return logits
+
+    def get_legal_move_logits(self, board):
+        legal_moves = list(board.legal_moves)
+        if not legal_moves:
+            raise ValueError("No legal moves available.")
+
+        logits = self.get_logits(board)
+
+        return {
+            move: legal_move_score(logits, move)
+            for move in legal_moves
+        }
+
+
+    def sample_move(self, board, rng=None):
+        legal_move_logits = self.get_legal_move_logits(board)
+        return sample_from_move_logits(legal_move_logits, rng=rng)
 
 
 def train_imitation_model(
