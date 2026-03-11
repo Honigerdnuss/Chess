@@ -17,13 +17,13 @@ GAMMA = 0.99
 LR = 1e-4
 EPS_START = 1.0
 EPS_END = 0.05
-EPS_DECAY = 0.995
+EPS_DECAY = 0.999
 NUM_EPISODES = 2000
-TARGET_UPDATE = 20
+TARGET_UPDATE = 100
 
 env = mini_env()
 policy_net = minidqn().to(device)
-target_net = minidqn.to(device)
+target_net = minidqn().to(device)
 
 target_net.load_state_dict(policy_net.state_dict())
 target_net.eval()
@@ -31,14 +31,14 @@ optimizer = optim.Adam(policy_net.parameters(), lr = LR)
 replay_buffer = ReplayBuffer(BUFFER_SIZE)
 epsilon = EPS_START
 
-def select_action(state,tensor, board):
+def select_action(state, board):
     legal_actions = get_legal_action_moves(board)
     if len(legal_actions) == 0:
         return None
     
     if random.random() < epsilon :
         return random.choice(legal_actions)
-    state_tensor = torch.tensor(state.tensor, dtype=torch.float32).unsqueeze(0).to(device)
+    state_tensor = torch.tensor(state, dtype=torch.float32).unsqueeze(0).to(device)
     with torch.no_grad():
         q_values = policy_net(state_tensor)[0]
     legal_q = q_values [legal_actions]
@@ -86,4 +86,4 @@ for episode in range(NUM_EPISODES):
         target_net.load_state_dict(policy_net.state_dict())
         env.print_stats()
     print(f"Episode {episode} | Reward {total_reward:.2f} | Epsilon {epsilon:.2f}")
-    torch.save(policy_net.state_dict(),"mini_trained_model.pt")
+torch.save(policy_net.state_dict(),"mini_trained_model.pt")

@@ -101,7 +101,7 @@ for _ in range(500):
     train_step()
 
 
-
+#if __name__ == "__main__":
 for episode in range(NUM_EPISODES):
     
      env.episode = episode

@@ -63,14 +63,14 @@ class ChessEnv:
         
         if self.move_count >= self.max_moves:
             done = True
-            reward -= 5
+            reward -= 10
             self.draws += 1
         
         return self.board, reward, done
     def _get_depth(self):
-        if self.episode < 400:
+        if self.episode < 600:
             return 0
-        elif self.episode < 1000:
+        elif self.episode < 1500:
             return 1
         else: 
             return 2
