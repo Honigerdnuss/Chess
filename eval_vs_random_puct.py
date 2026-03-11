@@ -12,8 +12,8 @@ from mcts_puct import Node, run_mcts, policy_from_visits
 # CONFIG (edit here only)
 # =========================
 CHECKPOINT_PATH = "checkpoints/pretrained_best.pt"  # <-- change this
-GAMES = 10
-SIMS_PER_MOVE = 20
+GAMES = 20
+SIMS_PER_MOVE = 200
 C_PUCT = 1.5
 MAX_PLIES = 200
 TEMPERATURE = 0.1  # 0.0 = always argmax; 0.1 is usually fine
